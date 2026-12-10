@@ -636,6 +636,9 @@
     import { unzipSync } from 'fflate';
 
     window.__panoramaViewerReady = true;
+    window.addEventListener('error', (e) => {
+      window.__showFatalError('エラーが発生しました。', String(e.message || e.type || 'unknown error'));
+    });
     const errorBanner = document.getElementById('errorBanner');
     errorBanner.classList.add('is-hidden');
 
@@ -697,6 +700,7 @@
     const camera = new THREE.PerspectiveCamera(getDefaultFov(), window.innerWidth / window.innerHeight, 0.1, 1000);
     camera.position.set(0, 0, 0.1);
 
+    renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // sRGB変換はシェーダー側で実施
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     container.appendChild(renderer.domElement);
@@ -730,6 +734,7 @@
     placeholderTexture.needsUpdate = true;
 
     const material = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
       uniforms: {
         uBase: { value: placeholderTexture },
         uLayers: { value: [placeholderTexture, placeholderTexture, placeholderTexture, placeholderTexture, placeholderTexture] },
@@ -749,26 +754,28 @@
         uniform sampler2D uBase;
         uniform sampler2D uLayers[5];
         uniform float uLevels[5];
-        uniform int uLayerCount;
-        uniform int uHasImage;
+        uniform float uLayerCount;
+        uniform float uHasImage;
         vec3 srgbToLinear(vec3 c) {
           return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
         }
+        vec3 linearToSrgb(vec3 c) {
+          c = clamp(c, 0.0, 1.0);
+          return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+        }
         void main() {
-          if (uHasImage == 0) {
-            gl_FragColor = vec4(vec3(0.012, 0.016, 0.022), 1.0);
+          vec3 col;
+          if (uHasImage < 0.5) {
+            col = vec3(0.012, 0.016, 0.022);
           } else {
-            vec3 col = srgbToLinear(texture2D(uBase, vUv).rgb);
-            for (int i = 0; i < 5; i++) {
-              if (i >= uLayerCount) break;
-              float k = uLevels[i];
-              if (abs(k - 1.0) > 0.0001) {
-                col += (k - 1.0) * srgbToLinear(texture2D(uLayers[i], vUv).rgb);
-              }
-            }
-            gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+            col = srgbToLinear(texture2D(uBase, vUv).rgb);
+            if (uLayerCount > 0.5) col += (uLevels[0] - 1.0) * srgbToLinear(texture2D(uLayers[0], vUv).rgb);
+            if (uLayerCount > 1.5) col += (uLevels[1] - 1.0) * srgbToLinear(texture2D(uLayers[1], vUv).rgb);
+            if (uLayerCount > 2.5) col += (uLevels[2] - 1.0) * srgbToLinear(texture2D(uLayers[2], vUv).rgb);
+            if (uLayerCount > 3.5) col += (uLevels[3] - 1.0) * srgbToLinear(texture2D(uLayers[3], vUv).rgb);
+            if (uLayerCount > 4.5) col += (uLevels[4] - 1.0) * srgbToLinear(texture2D(uLayers[4], vUv).rgb);
           }
-          #include <colorspace_fragment>
+          gl_FragColor = vec4(linearToSrgb(col), 1.0);
         }
       `
     });
@@ -778,7 +785,7 @@
     let loadRequestId = 0;
 
     // 画像・ZIP読み込み（競合防止トークン＋アスペクト比歪み補正＋最大テクスチャサイズ縮小対応）
-    const objectUrls = [];
+    let currentObjectUrls = [];
     let currentTextures = [];
 
     function loadImageElement(url) {
@@ -830,16 +837,16 @@
       return correctionLabel;
     }
 
-    function disposeCurrentTextures() {
+    function disposePreviousTextures(nextUrls) {
       for (const tex of currentTextures) tex.dispose();
       currentTextures = [];
-      for (const url of objectUrls) URL.revokeObjectURL(url);
-      objectUrls.length = 0;
+      for (const url of currentObjectUrls) URL.revokeObjectURL(url);
+      currentObjectUrls = nextUrls;
     }
 
-    async function blobToImage(blob) {
+    async function blobToImage(blob, urlCollector) {
       const url = URL.createObjectURL(blob);
-      objectUrls.push(url);
+      urlCollector.push(url);
       return loadImageElement(url);
     }
 
@@ -898,13 +905,14 @@
       }
       const requestId = ++loadRequestId;
       loadingScrim.classList.remove('is-hidden');
+      const nextUrls = [];
       try {
-        const img = await blobToImage(file);
+        const img = await blobToImage(file, nextUrls);
         if (requestId !== loadRequestId) return;
         const maxTexSize = renderer.capabilities.maxTextureSize || 4096;
         const scale = Math.min(1, maxTexSize / img.naturalWidth, maxTexSize / img.naturalHeight);
         const texture = makeTexture(img, scale);
-        disposeCurrentTextures();
+        disposePreviousTextures(nextUrls);
         currentTextures = [texture];
         material.uniforms.uBase.value = texture;
         material.uniforms.uLayerCount.value = 0;
@@ -926,6 +934,7 @@
     async function loadRelightZip(file) {
       const requestId = ++loadRequestId;
       loadingScrim.classList.remove('is-hidden');
+      const nextUrls = [];
       try {
         const entries = unzipSync(new Uint8Array(await file.arrayBuffer()));
         const byBasename = {};
@@ -940,12 +949,12 @@
         const baseData = byBasename[manifest.base.split('/').pop()];
         if (!baseData) throw new Error('base image not found');
 
-        const baseImg = await blobToImage(new Blob([baseData], { type: 'image/jpeg' }));
+        const baseImg = await blobToImage(new Blob([baseData], { type: 'image/jpeg' }), nextUrls);
         const layerImgs = [];
         for (const def of layerDefs) {
           const data = byBasename[def.file.split('/').pop()];
           if (!data) throw new Error(`layer not found: ${def.file}`);
-          layerImgs.push(await blobToImage(new Blob([data], { type: 'image/jpeg' })));
+          layerImgs.push(await blobToImage(new Blob([data], { type: 'image/jpeg' }), nextUrls));
         }
         if (requestId !== loadRequestId) return;
 
@@ -954,7 +963,7 @@
         const baseTexture = makeTexture(baseImg, scale);
         const layerTextures = layerImgs.map((img) => makeTexture(img, scale));
 
-        disposeCurrentTextures();
+        disposePreviousTextures(nextUrls);
         currentTextures = [baseTexture, ...layerTextures];
         material.uniforms.uBase.value = baseTexture;
         for (let i = 0; i < 5; i++) {
@@ -988,7 +997,7 @@
     }
 
     window.addEventListener('beforeunload', () => {
-      disposeCurrentTextures();
+      disposePreviousTextures([]);
     });
 
     fileInput.addEventListener('change', (e) => {
