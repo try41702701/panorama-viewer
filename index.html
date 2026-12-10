@@ -375,6 +375,87 @@
       display: none !important;
     }
 
+    /* 灯りスライダー（ZIPリライトセット読み込み時のみ表示） */
+    .light-sliders {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      border-top: 1px solid var(--md-outline);
+      padding-top: 12px;
+    }
+
+    .light-sliders-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .light-sliders-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--md-on-surface);
+    }
+
+    .light-quick-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-mini {
+      background-color: var(--md-surface-container-high);
+      color: var(--md-on-surface);
+      border: 1px solid var(--md-outline);
+      border-radius: var(--shape-sm);
+      padding: 6px 12px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      min-height: 36px;
+    }
+
+    .btn-mini:hover::before {
+      background-color: var(--md-state-hover-on-surface);
+    }
+
+    .btn-mini:active::before {
+      background-color: var(--md-state-pressed-on-surface);
+    }
+
+    .btn-mini:focus-visible {
+      outline: 3px solid var(--md-focus-ring);
+      outline-offset: 2px;
+    }
+
+    .slider-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: center;
+      gap: 4px 12px;
+    }
+
+    .slider-label {
+      font-size: 13px;
+      color: var(--md-on-surface-variant);
+    }
+
+    .slider-value {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--md-on-surface);
+      min-width: 48px;
+      text-align: right;
+    }
+
+    .slider-row input[type="range"] {
+      grid-column: 1 / -1;
+      width: 100%;
+      min-height: 36px;
+      accent-color: var(--md-primary);
+      cursor: pointer;
+    }
+
     /* Medium（600px〜839px：折りたたみ展開時・タブレット想定） */
     @media (min-width: 600px) {
       .control-panel {
@@ -429,7 +510,7 @@
   <div id="dropHint" class="drop-hint">
     <div class="drop-hint-card">
       <strong>パノラマ画像を読み込み</strong>
-      <p>画面に画像をドラッグ＆ドロップするか、「画像を選択」ボタンから開いてください。</p>
+      <p>パノラマ画像（JPG/PNG）またはリライトセット（ZIP）をドラッグ＆ドロップするか、下のボタンから開いてください。</p>
     </div>
   </div>
 
@@ -463,14 +544,14 @@
     <p class="panel-desc">ドラッグ／スワイプで回転、ピンチ／ホイールでズーム</p>
 
     <div class="action-row">
-      <input type="file" id="fileInput" class="sr-file-input" accept="image/*" />
+      <input type="file" id="fileInput" class="sr-file-input" accept="image/*,.zip,application/zip" />
       <label for="fileInput" class="btn btn-primary">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="17 8 12 3 7 8" />
           <line x1="12" y1="3" x2="12" y2="15" />
         </svg>
-        <span>画像を選択</span>
+        <span>画像 / ZIP を選択</span>
       </label>
 
       <button type="button" id="autoRotateBtn" class="btn btn-toggle" aria-pressed="false">
@@ -507,6 +588,17 @@
         <span id="fullscreenLabel">全画面: OFF</span>
       </button>
     </div>
+
+    <div id="lightSliders" class="light-sliders is-hidden">
+      <div class="light-sliders-header">
+        <span class="light-sliders-title" id="sceneName">灯り</span>
+        <div class="light-quick-actions">
+          <button type="button" id="allOffBtn" class="btn btn-mini">全て消灯</button>
+          <button type="button" id="allOnBtn" class="btn btn-mini">全て点灯</button>
+        </div>
+      </div>
+      <div id="sliderRows"></div>
+    </div>
   </aside>
 
   <div id="snackbar" class="snackbar" role="status" aria-live="polite"></div>
@@ -533,13 +625,15 @@
     {
       "imports": {
         "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/",
+        "fflate": "https://unpkg.com/fflate@0.8.2/esm/browser.js"
       }
     }
   </script>
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { unzipSync } from 'fflate';
 
     window.__panoramaViewerReady = true;
     const errorBanner = document.getElementById('errorBanner');
@@ -561,6 +655,11 @@
     const dropHint = document.getElementById('dropHint');
     const loadingScrim = document.getElementById('loadingScrim');
     const snackbar = document.getElementById('snackbar');
+    const lightSliders = document.getElementById('lightSliders');
+    const sliderRows = document.getElementById('sliderRows');
+    const sceneName = document.getElementById('sceneName');
+    const allOffBtn = document.getElementById('allOffBtn');
+    const allOnBtn = document.getElementById('allOnBtn');
 
     // WebGL初期化（非対応環境ではエラーバナー表示）
     let renderer;
@@ -626,123 +725,275 @@
       return geo;
     }
 
-    const material = new THREE.MeshBasicMaterial({ color: 0x1e2228 });
+    // 灯りレイヤー合成シェーダー（リニア空間で base + Σ(k-1)·layer）
+    const placeholderTexture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+    placeholderTexture.needsUpdate = true;
+
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uBase: { value: placeholderTexture },
+        uLayers: { value: [placeholderTexture, placeholderTexture, placeholderTexture, placeholderTexture, placeholderTexture] },
+        uLevels: { value: [1, 1, 1, 1, 1] },
+        uLayerCount: { value: 0 },
+        uHasImage: { value: 0 }
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform sampler2D uBase;
+        uniform sampler2D uLayers[5];
+        uniform float uLevels[5];
+        uniform int uLayerCount;
+        uniform int uHasImage;
+        vec3 srgbToLinear(vec3 c) {
+          return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+        }
+        void main() {
+          if (uHasImage == 0) {
+            gl_FragColor = vec4(vec3(0.012, 0.016, 0.022), 1.0);
+          } else {
+            vec3 col = srgbToLinear(texture2D(uBase, vUv).rgb);
+            for (int i = 0; i < 5; i++) {
+              if (i >= uLayerCount) break;
+              float k = uLevels[i];
+              if (abs(k - 1.0) > 0.0001) {
+                col += (k - 1.0) * srgbToLinear(texture2D(uLayers[i], vUv).rgb);
+              }
+            }
+            gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+          }
+          #include <colorspace_fragment>
+        }
+      `
+    });
     const sphere = new THREE.Mesh(createSphereGeometry(), material);
     scene.add(sphere);
 
-    let currentObjectUrl = null;
     let loadRequestId = 0;
 
-    // 画像読み込み（競合防止トークン＋アスペクト比歪み補正＋最大テクスチャサイズ縮小対応）
-    function loadPanoramaFile(file) {
+    // 画像・ZIP読み込み（競合防止トークン＋アスペクト比歪み補正＋最大テクスチャサイズ縮小対応）
+    const objectUrls = [];
+    let currentTextures = [];
+
+    function loadImageElement(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = url;
+      });
+    }
+
+    function makeTexture(img, scale) {
+      let source = img;
+      if (scale < 1) {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.floor(img.naturalHeight * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        source = canvas;
+      }
+      const texture = new THREE.Texture(source);
+      texture.colorSpace = THREE.NoColorSpace; // sRGBデコードはシェーダー側で実施
+      texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      texture.needsUpdate = true;
+      return texture;
+    }
+
+    function applyAspectCorrection(aspect) {
+      let phiStart = 0;
+      let phiLength = Math.PI * 2;
+      let thetaStart = 0;
+      let thetaLength = Math.PI;
+      let correctionLabel = '';
+
+      if (aspect > 2.02) {
+        thetaLength = (2 * Math.PI) / aspect;
+        thetaStart = (Math.PI - thetaLength) / 2;
+        correctionLabel = '縦伸び歪み補正を適用';
+      } else if (aspect < 1.98) {
+        phiLength = Math.PI * aspect;
+        phiStart = 1.5 * Math.PI - phiLength / 2;
+        correctionLabel = '横伸び歪み補正を適用';
+      }
+
+      sphere.geometry.dispose();
+      sphere.geometry = createSphereGeometry(phiStart, phiLength, thetaStart, thetaLength);
+      controls.minPolarAngle = Math.max(0.05, thetaStart);
+      controls.maxPolarAngle = Math.min(Math.PI - 0.05, Math.PI - thetaStart);
+      return correctionLabel;
+    }
+
+    function disposeCurrentTextures() {
+      for (const tex of currentTextures) tex.dispose();
+      currentTextures = [];
+      for (const url of objectUrls) URL.revokeObjectURL(url);
+      objectUrls.length = 0;
+    }
+
+    async function blobToImage(blob) {
+      const url = URL.createObjectURL(blob);
+      objectUrls.push(url);
+      return loadImageElement(url);
+    }
+
+    function buildSliders(manifest) {
+      sliderRows.innerHTML = '';
+      sceneName.textContent = manifest.name || '灯り';
+      manifest.layers.forEach((layer, i) => {
+        const row = document.createElement('div');
+        row.className = 'slider-row';
+
+        const label = document.createElement('label');
+        label.className = 'slider-label';
+        label.textContent = layer.label || `灯り ${i + 1}`;
+        label.htmlFor = `lightSlider${i}`;
+
+        const value = document.createElement('span');
+        value.className = 'slider-value';
+
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.id = `lightSlider${i}`;
+        input.min = '0';
+        input.max = '150';
+        input.step = '1';
+        const initial = Math.round((typeof layer.default === 'number' ? layer.default : 1) * 100);
+        input.value = String(initial);
+        value.textContent = `${initial}%`;
+        material.uniforms.uLevels.value[i] = initial / 100;
+
+        input.addEventListener('input', () => {
+          material.uniforms.uLevels.value[i] = Number(input.value) / 100;
+          value.textContent = `${input.value}%`;
+        });
+
+        row.append(label, value, input);
+        sliderRows.appendChild(row);
+      });
+      lightSliders.classList.remove('is-hidden');
+    }
+
+    function setAllLevels(percent) {
+      sliderRows.querySelectorAll('input[type="range"]').forEach((input, i) => {
+        input.value = String(percent);
+        material.uniforms.uLevels.value[i] = percent / 100;
+        const valueEl = input.parentElement.querySelector('.slider-value');
+        if (valueEl) valueEl.textContent = `${percent}%`;
+      });
+    }
+    allOffBtn.addEventListener('click', () => setAllLevels(0));
+    allOnBtn.addEventListener('click', () => setAllLevels(100));
+
+    async function loadPanoramaFile(file) {
       if (!file || !file.type.startsWith('image/')) {
         showSnackbar('画像ファイルを選択してください');
         return;
       }
-
       const requestId = ++loadRequestId;
       loadingScrim.classList.remove('is-hidden');
-
-      const nextUrl = URL.createObjectURL(file);
-      const img = new Image();
-
-      img.onload = () => {
-        if (requestId !== loadRequestId) {
-          URL.revokeObjectURL(nextUrl);
-          return;
-        }
-
-        if (currentObjectUrl) {
-          URL.revokeObjectURL(currentObjectUrl);
-        }
-        currentObjectUrl = nextUrl;
-
-        try {
-          const origW = img.naturalWidth;
-          const origH = img.naturalHeight;
-          const aspect = origW / origH;
-
-          // GPU最大テクスチャサイズを超過する場合はオフスクリーンCanvasで縮小
-          const maxTexSize = renderer.capabilities.maxTextureSize || 4096;
-          let texture;
-          let resized = false;
-
-          if (origW > maxTexSize || origH > maxTexSize) {
-            const scale = Math.min(maxTexSize / origW, maxTexSize / origH);
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.floor(origW * scale);
-            canvas.height = Math.floor(origH * scale);
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            texture = new THREE.CanvasTexture(canvas);
-            resized = true;
-          } else {
-            texture = new THREE.Texture(img);
-          }
-
-          texture.colorSpace = THREE.SRGBColorSpace;
-          texture.needsUpdate = true;
-
-          // アスペクト比に応じた歪み補正（2:1基準）
-          let phiStart = 0;
-          let phiLength = Math.PI * 2;
-          let thetaStart = 0;
-          let thetaLength = Math.PI;
-          let correctionLabel = '';
-
-          if (aspect > 2.02) {
-            // 21:9等の横長画像：垂直方向を部分球面化
-            thetaLength = (2 * Math.PI) / aspect;
-            thetaStart = (Math.PI - thetaLength) / 2;
-            correctionLabel = '縦伸び歪み補正を適用';
-          } else if (aspect < 1.98) {
-            // 16:9等の2:1未満画像：水平方向を部分球面化（中央を初期正面 -Z に配置）
-            phiLength = Math.PI * aspect;
-            phiStart = 1.5 * Math.PI - phiLength / 2;
-            correctionLabel = '横伸び歪み補正を適用';
-          }
-
-          sphere.geometry.dispose();
-          sphere.geometry = createSphereGeometry(phiStart, phiLength, thetaStart, thetaLength);
-
-          controls.minPolarAngle = Math.max(0.05, thetaStart);
-          controls.maxPolarAngle = Math.min(Math.PI - 0.05, Math.PI - thetaStart);
-
-          if (material.map) material.map.dispose();
-          material.map = texture;
-          material.color.set(0xffffff);
-          material.needsUpdate = true;
-
-          dropHint.classList.add('is-hidden');
-          loadingScrim.classList.add('is-hidden');
-
-          const notes = [];
-          if (correctionLabel) notes.push(correctionLabel);
-          if (resized) notes.push('解像度を端末上限に最適化');
-          showSnackbar(notes.length > 0 ? `読み込み完了（${notes.join('・')}）` : 'パノラマ画像を読み込みました');
-        } catch {
-          loadingScrim.classList.add('is-hidden');
-          showSnackbar('画像の適用中にエラーが発生しました');
-        }
-      };
-
-      img.onerror = () => {
-        URL.revokeObjectURL(nextUrl);
+      try {
+        const img = await blobToImage(file);
         if (requestId !== loadRequestId) return;
-        loadingScrim.classList.add('is-hidden');
-        showSnackbar('画像の読み込みに失敗しました');
-      };
+        const maxTexSize = renderer.capabilities.maxTextureSize || 4096;
+        const scale = Math.min(1, maxTexSize / img.naturalWidth, maxTexSize / img.naturalHeight);
+        const texture = makeTexture(img, scale);
+        disposeCurrentTextures();
+        currentTextures = [texture];
+        material.uniforms.uBase.value = texture;
+        material.uniforms.uLayerCount.value = 0;
+        material.uniforms.uHasImage.value = 1;
+        lightSliders.classList.add('is-hidden');
+        const correctionLabel = applyAspectCorrection(img.naturalWidth / img.naturalHeight);
+        dropHint.classList.add('is-hidden');
+        const notes = [];
+        if (correctionLabel) notes.push(correctionLabel);
+        if (scale < 1) notes.push('解像度を端末上限に最適化');
+        showSnackbar(notes.length > 0 ? `読み込み完了（${notes.join('・')}）` : 'パノラマ画像を読み込みました');
+      } catch {
+        if (requestId === loadRequestId) showSnackbar('画像の読み込みに失敗しました');
+      } finally {
+        if (requestId === loadRequestId) loadingScrim.classList.add('is-hidden');
+      }
+    }
 
-      img.src = nextUrl;
+    async function loadRelightZip(file) {
+      const requestId = ++loadRequestId;
+      loadingScrim.classList.remove('is-hidden');
+      try {
+        const entries = unzipSync(new Uint8Array(await file.arrayBuffer()));
+        const byBasename = {};
+        for (const [name, data] of Object.entries(entries)) {
+          byBasename[name.split('/').pop()] = data;
+        }
+        if (!byBasename['manifest.json']) {
+          throw new Error('manifest.json not found');
+        }
+        const manifest = JSON.parse(new TextDecoder().decode(byBasename['manifest.json']));
+        const layerDefs = (manifest.layers || []).slice(0, 5);
+        const baseData = byBasename[manifest.base.split('/').pop()];
+        if (!baseData) throw new Error('base image not found');
+
+        const baseImg = await blobToImage(new Blob([baseData], { type: 'image/jpeg' }));
+        const layerImgs = [];
+        for (const def of layerDefs) {
+          const data = byBasename[def.file.split('/').pop()];
+          if (!data) throw new Error(`layer not found: ${def.file}`);
+          layerImgs.push(await blobToImage(new Blob([data], { type: 'image/jpeg' })));
+        }
+        if (requestId !== loadRequestId) return;
+
+        const maxTexSize = renderer.capabilities.maxTextureSize || 4096;
+        const scale = Math.min(1, maxTexSize / baseImg.naturalWidth, maxTexSize / baseImg.naturalHeight);
+        const baseTexture = makeTexture(baseImg, scale);
+        const layerTextures = layerImgs.map((img) => makeTexture(img, scale));
+
+        disposeCurrentTextures();
+        currentTextures = [baseTexture, ...layerTextures];
+        material.uniforms.uBase.value = baseTexture;
+        for (let i = 0; i < 5; i++) {
+          material.uniforms.uLayers.value[i] = layerTextures[i] || placeholderTexture;
+          material.uniforms.uLevels.value[i] = 1;
+        }
+        material.uniforms.uLayerCount.value = layerTextures.length;
+        material.uniforms.uHasImage.value = 1;
+        buildSliders({ ...manifest, layers: layerDefs });
+        const correctionLabel = applyAspectCorrection(baseImg.naturalWidth / baseImg.naturalHeight);
+        dropHint.classList.add('is-hidden');
+        showSnackbar(`「${manifest.name || 'リライトセット'}」を読み込みました${correctionLabel ? `（${correctionLabel}）` : ''}`);
+      } catch (err) {
+        if (requestId === loadRequestId) {
+          showSnackbar('ZIPの読み込みに失敗しました（manifest.json を含むリライトセットか確認してください）');
+        }
+      } finally {
+        if (requestId === loadRequestId) loadingScrim.classList.add('is-hidden');
+      }
+    }
+
+    function loadAnyFile(file) {
+      if (!file) return;
+      const isZip = file.type === 'application/zip' || file.type === 'application/x-zip-compressed' ||
+        file.name.toLowerCase().endsWith('.zip');
+      if (isZip) {
+        loadRelightZip(file);
+      } else {
+        loadPanoramaFile(file);
+      }
     }
 
     window.addEventListener('beforeunload', () => {
-      if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+      disposeCurrentTextures();
     });
 
     fileInput.addEventListener('change', (e) => {
       if (e.target.files && e.target.files[0]) {
-        loadPanoramaFile(e.target.files[0]);
+        loadAnyFile(e.target.files[0]);
       }
       e.target.value = '';
     });
@@ -751,7 +1002,7 @@
     window.addEventListener('drop', (e) => {
       e.preventDefault();
       if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-        loadPanoramaFile(e.dataTransfer.files[0]);
+        loadAnyFile(e.dataTransfer.files[0]);
       }
     });
 
